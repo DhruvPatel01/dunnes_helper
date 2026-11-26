@@ -8,17 +8,59 @@
         v-model="query"
         type="text"
         placeholder="Search or add items..."
-        class="w-full pl-9 pr-4 py-2.5 bg-gray-100 rounded-xl text-sm outline-none focus:ring-2 focus:ring-primary/30"
+        class="w-full pl-9 pr-16 py-2.5 bg-gray-100 rounded-xl text-sm outline-none focus:ring-2 focus:ring-primary/30"
         @keydown="onKeydown"
-        @input="activeIdx = -1; createOpen = false"
+        @input="onInput"
         @focus="focused = true"
         @blur="focused = false"
       />
       <button
         v-if="query"
-        class="absolute right-2 top-1/2 -translate-y-1/2 text-gray-400 p-1"
-        @click="query = ''; activeIdx = -1; createOpen = false"
+        class="absolute right-9 top-1/2 -translate-y-1/2 text-gray-400 p-1"
+        @click="clearQuery"
       >✕</button>
+      <button
+        class="absolute right-2 top-1/2 -translate-y-1/2 p-1"
+        :class="listening ? 'text-red-500' : voiceSupported ? 'text-gray-400' : 'text-gray-300'"
+        :title="listening ? 'Stop voice mode' : 'Voice mode'"
+        :aria-label="listening ? 'Stop voice mode' : 'Voice mode'"
+        @click="toggleVoice"
+      >
+        <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <rect x="9" y="2" width="6" height="12" rx="3" />
+          <path d="M5 10v1a7 7 0 0 0 14 0v-1" />
+          <line x1="12" y1="19" x2="12" y2="22" />
+        </svg>
+      </button>
+    </div>
+
+    <div v-if="listening || voiceError || voiceMessage" class="mt-2 flex items-center gap-2 text-xs">
+      <span v-if="listening" class="flex items-center gap-2 text-gray-500 min-w-0">
+        <span class="w-2 h-2 rounded-full bg-red-500 animate-pulse flex-shrink-0" />
+        <span>Listening… say items</span>
+        <span v-if="voiceText" class="text-gray-700 font-medium truncate">“{{ voiceText }}”</span>
+        <button class="ml-auto text-red-500 underline flex-shrink-0" @click="stopVoice">Stop</button>
+      </span>
+      <p v-if="voiceError" class="text-red-500">{{ voiceError }}</p>
+      <p v-if="voiceMessage" class="text-green-600 font-medium">{{ voiceMessage }}</p>
+    </div>
+
+    <div v-if="voiceMiss" class="mt-2">
+      <p class="text-xs text-gray-400 mb-1">
+        {{ voiceAmbiguous ? `Multiple matches for “${voiceMiss}” — pick one:` : `No exact match for “${voiceMiss}”. Pick one:` }}
+      </p>
+      <div v-if="voiceSuggestions.length" class="rounded-xl border border-gray-200 overflow-hidden">
+        <button
+          v-for="product in voiceSuggestions"
+          :key="product.id"
+          class="w-full flex items-center justify-between px-3 py-2.5 border-b border-gray-50 last:border-0 active:bg-primary-50"
+          @click="addVoiceSuggestion(product)"
+        >
+          <span class="item-name">{{ product.name }}</span>
+          <span class="item-price">€{{ product.price.toFixed(2) }}</span>
+        </button>
+      </div>
+      <p v-else class="text-xs text-gray-300">No catalog items to suggest</p>
     </div>
 
     <!-- Unified dropdown: full catalog at rest, narrows as user types -->
@@ -56,7 +98,7 @@
     </div>
 
     <!-- No results → create inline -->
-    <div v-if="query && displayItems.length === 0 && !createOpen" class="mt-2">
+    <div v-if="query && displayItems.length === 0 && !createOpen && !voiceMiss" class="mt-2">
       <p class="text-xs text-gray-400 text-center mb-2">No matching items in catalog</p>
       <button
         class="w-full py-2 text-xs font-medium text-primary border border-primary/30 rounded-xl bg-primary/5 active:bg-primary/10"
@@ -93,10 +135,12 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, watch, nextTick } from 'vue'
+import { ref, computed, watch, nextTick, onBeforeUnmount } from 'vue'
 import { useCatalogStore } from '../../stores/catalogStore.ts'
 import { useListsStore } from '../../stores/listsStore.ts'
 import CategoryInput from '../shared/CategoryInput.vue'
+import { getSpeechRecognition, type SpeechRecognitionCtor } from '../../utils/speech.ts'
+import { closestProducts } from '../../utils/productSuggest.ts'
 import type { CatalogProduct } from '../../types'
 
 const props = defineProps<{ listId: string }>()
@@ -115,9 +159,22 @@ const createError = ref('')
 const priceInput = ref<HTMLInputElement | null>(null)
 const dropdown = ref<HTMLElement | null>(null)
 
+const speechRecognitionCtor = getSpeechRecognition()
+const voiceSupported = speechRecognitionCtor !== null
+const listening = ref(false)
+const voiceText = ref('')
+const voiceError = ref('')
+const voiceMessage = ref('')
+const voiceMiss = ref('')
+const voiceAmbiguous = ref(false)
+const voiceSuggestions = ref<CatalogProduct[]>([])
+let recognition: InstanceType<SpeechRecognitionCtor> | null = null
+
 function scoreItem(product: CatalogProduct): number {
   return catalog.recommendationScores.get(product.id!) ?? -Infinity
 }
+
+const normalizeName = (value: string) => value.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase().trim().replace(/\s+/g, ' ')
 
 const displayItems = computed(() => catalog.searchProducts(query.value, (a, b) =>
   scoreItem(b) - scoreItem(a) || a.name.localeCompare(b.name)
@@ -140,6 +197,24 @@ function addItem(product: CatalogProduct, clearQuery = false): void {
   listsStore.addItemToList(props.listId, product)
   if (clearQuery) query.value = ''
   activeIdx.value = -1
+}
+
+function onInput(): void {
+  activeIdx.value = -1
+  createOpen.value = false
+  voiceMiss.value = ''
+  voiceAmbiguous.value = false
+  voiceSuggestions.value = []
+  voiceMessage.value = ''
+}
+
+function clearQuery(): void {
+  query.value = ''
+  activeIdx.value = -1
+  createOpen.value = false
+  voiceMiss.value = ''
+  voiceAmbiguous.value = false
+  voiceSuggestions.value = []
 }
 
 function openCreate() {
@@ -184,6 +259,134 @@ function onKeydown(e: KeyboardEvent): void {
     nextTick(() => dropdown.value?.children[activeIdx.value]?.scrollIntoView({ block: 'nearest' }))
   }
 }
+
+function toggleVoice(): void {
+  if (listening.value) stopVoice()
+  else startVoice()
+}
+
+function startVoice(): void {
+  if (!speechRecognitionCtor) {
+    voiceError.value = 'Voice input is not supported in this browser. Try Chrome or Edge.'
+    return
+  }
+  if (!window.isSecureContext) {
+    voiceError.value = 'Voice input needs HTTPS (or localhost). Chrome blocks the microphone on plain HTTP.'
+    return
+  }
+  if (!navigator.onLine) {
+    voiceError.value = 'Voice input needs an internet connection in Chrome.'
+    return
+  }
+  voiceError.value = ''
+  voiceMessage.value = ''
+  voiceText.value = ''
+  voiceMiss.value = ''
+  voiceAmbiguous.value = false
+  voiceSuggestions.value = []
+  const rec = new speechRecognitionCtor()
+  recognition = rec
+  rec.lang = 'en-IE'
+  rec.continuous = true
+  rec.interimResults = true
+  rec.maxAlternatives = 1
+  rec.onresult = (event) => {
+    const finalParts: string[] = []
+    for (let index = event.resultIndex; index < event.results.length; index++) {
+      const result = event.results[index]
+      const transcript = result[0]?.transcript?.trim() ?? ''
+      if (!transcript) continue
+      if (result.isFinal) finalParts.push(transcript)
+      else voiceText.value = transcript
+    }
+    if (finalParts.length) handleVoiceUtterance(finalParts.join(' '))
+  }
+  rec.onend = () => {
+    if (listening.value && recognition === rec) {
+      try { rec.start() } catch { recognition = null }
+    }
+  }
+  rec.onerror = (event) => {
+    if (event.error === 'no-speech' || event.error === 'aborted') return
+    const messages: Record<string, string> = {
+      'not-allowed': 'Microphone access is blocked. Allow it in the browser, or use HTTPS/localhost.',
+      'service-not-allowed': 'Microphone access is blocked. Allow it in the browser, or use HTTPS/localhost.',
+      'audio-capture': 'No microphone found.',
+      'network': 'Voice recognition needs an internet connection.'
+    }
+    voiceError.value = messages[event.error] ?? `Voice input failed: ${event.error}`
+    stopVoice()
+  }
+  try {
+    rec.start()
+    listening.value = true
+  } catch {
+    voiceError.value = 'Could not start voice input'
+    recognition = null
+  }
+}
+
+function stopVoice(): void {
+  listening.value = false
+  const rec = recognition
+  recognition = null
+  if (rec) {
+    rec.onend = null
+    rec.onerror = null
+    try { rec.stop() } catch { /* already stopped */ }
+  }
+  voiceText.value = ''
+}
+
+function handleVoiceUtterance(text: string): void {
+  const command = text.toLowerCase().trim()
+  if (['done', 'stop', 'stop listening', 'stop voice'].includes(command)) {
+    voiceMiss.value = ''
+    voiceAmbiguous.value = false
+    voiceSuggestions.value = []
+    query.value = ''
+    voiceMessage.value = 'Voice mode stopped'
+    stopVoice()
+    return
+  }
+
+  const needle = normalizeName(text)
+  const exact = catalog.items.filter(product => normalizeName(product.name) === needle)
+
+  if (exact.length === 1) {
+    addItem(exact[0])
+    voiceMessage.value = `Added ${exact[0].name}`
+    voiceMiss.value = ''
+    voiceAmbiguous.value = false
+    voiceSuggestions.value = []
+    query.value = ''
+    activeIdx.value = -1
+    createOpen.value = false
+    return
+  }
+
+  const ranked = catalog.searchProducts(text, (a, b) =>
+    scoreItem(b) - scoreItem(a) || a.name.localeCompare(b.name)
+  )
+  voiceMessage.value = ''
+  voiceMiss.value = text
+  voiceAmbiguous.value = exact.length > 1
+  voiceSuggestions.value = ranked.length ? ranked : closestProducts(catalog.items, text)
+  query.value = text
+  activeIdx.value = -1
+  createOpen.value = false
+}
+
+function addVoiceSuggestion(product: CatalogProduct): void {
+  addItem(product)
+  voiceMessage.value = `Added ${product.name}`
+  voiceMiss.value = ''
+  voiceAmbiguous.value = false
+  voiceSuggestions.value = []
+  query.value = ''
+}
+
+onBeforeUnmount(() => stopVoice())
 </script>
 
 <style scoped>

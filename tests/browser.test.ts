@@ -6,6 +6,7 @@ import { useCatalogStore } from '../src/stores/catalogStore.ts'
 import { parseCsv, generateCsv } from '../src/utils/csv.ts'
 import { parseAppDataJson, importAppData, exportAppData } from '../src/utils/dataExport.ts'
 import { computeRecommendationScores } from '../src/utils/recommendations.ts'
+import { closestProducts } from '../src/utils/productSuggest.ts'
 import { localDateInput } from '../src/utils/dates.ts'
 import App from '../src/App.vue'
 import ListCard from '../src/components/lists/ListCard.vue'
@@ -593,6 +594,14 @@ test('CSV add honors the reviewed conflicts as new products are inserted', async
   equal(catalog.items.find(item => item.id === existing.id)!.price, 3.25)
 })
 
+test('voice suggestions match mis-heard words against name and category words', async () => {
+  await catalog.addProduct('Brennas be good bread', 'Bread', 2.19)
+  await catalog.addProduct('Burger buns', 'Bread', 1.09)
+  await catalog.addProduct('Milk', 'Dairy', 3.25)
+  equal(closestProducts(catalog.items, 'bed').slice(0, 2).map(item => item.name),
+    ['Brennas be good bread', 'Burger buns'])
+})
+
 test('product search matches typos, prefixes, reordered words, categories, and accents', async () => {
   await catalog.addProduct('Chicken Breast', 'Meat', 4)
   await catalog.addProduct('Chicken Thighs', 'Meat', 3)
@@ -607,9 +616,19 @@ test('product search matches typos, prefixes, reordered words, categories, and a
   equal(names('cafe'), ['Café Blend'])
   equal(names('alternatives oat'), ['Oat Milk'])
   equal(names('chicken milk'), [])
-  equal(names('mlk'), []) // Short queries use prefixes without typo expansion.
+  equal([...names('mlk')].sort(), ['Oat Milk', 'Whole Milk']) // Short terms now tolerate one or two edits.
   equal(names('zzzzzzzz'), [])
   equal(names('!!!'), [])
+})
+
+test('short mis-heard words match via edits and subsequences', async () => {
+  await catalog.addProduct('Bread', 'Bakery', 2)
+  await catalog.addProduct('Chicken', 'Meat', 5)
+  await catalog.addProduct('Beef', 'Meat', 6)
+  const names = (query: string) => catalog.searchProducts(query).map(item => item.name)
+  assert(names('bed').includes('Bread'))
+  equal(names('chn'), ['Chicken'])
+  equal(names('zzzzzzzz'), [])
 })
 
 test('search relevance beats recommendations while empty queries and equal matches keep existing ordering', async () => {
@@ -750,6 +769,88 @@ test('search supports Enter, arrow selection, and keyboard activation of quantit
   input.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }))
   input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
   await until(() => lists.lists[0].items.reduce((sum, item) => sum + item.quantity, 0) === 3)
+})
+
+test('voice mode adds recognized matches and suggests alternatives without adding', async () => {
+  const milk = await product('Milk')
+  await product('Bread')
+  const w = window as unknown as { SpeechRecognition: unknown; webkitSpeechRecognition: unknown }
+  const originalSpeech = w.SpeechRecognition
+  const originalWebkit = w.webkitSpeechRecognition
+  const instances: any[] = []
+  class FakeRecognition {
+    lang = ''
+    continuous = false
+    interimResults = false
+    maxAlternatives = 0
+    onresult: ((event: any) => void) | null = null
+    onend: (() => void) | null = null
+    onerror: ((event: { error: string }) => void) | null = null
+    start() { instances.push(this) }
+    stop() {}
+  }
+  w.SpeechRecognition = FakeRecognition
+  w.webkitSpeechRecognition = FakeRecognition
+  try {
+    const root = mount(ListSearchBar, { listId: 'inbox' })
+    const mic = root.querySelector<HTMLButtonElement>('button[aria-label="Voice mode"]')
+    assert(mic, 'Missing voice mode button')
+    mic!.click()
+    await nextTick()
+    equal(instances.length, 1)
+    const result = (transcript: string) => ({ resultIndex: 0, results: { length: 1, 0: { isFinal: true, length: 1, 0: { transcript } } } })
+    instances[0].onresult?.(result('Milk'))
+    await until(() => lists.lists[0].items.length === 1)
+    equal(lists.lists[0].items[0].productId, milk.id)
+    instances[0].onresult?.(result('zzzzzzzz'))
+    await until(() => root.querySelectorAll('.item-name').length === 2)
+    equal(lists.lists[0].items.length, 1)
+    assert(root.textContent!.includes('No exact match for “zzzzzzzz”'))
+    instances[0].onresult?.(result('done'))
+    await until(() => root.querySelector<HTMLButtonElement>('button[aria-label="Voice mode"]') !== null)
+    assert(root.textContent!.includes('Voice mode stopped'))
+  } finally {
+    w.SpeechRecognition = originalSpeech
+    w.webkitSpeechRecognition = originalWebkit
+  }
+})
+
+test('voice mode adds only exact names and ranks everything else', async () => {
+  await catalog.addProduct('Brennas be good bread', 'Bread', 2.19)
+  await catalog.addProduct('Burger buns', 'Bread', 1.09)
+  const w = window as unknown as { SpeechRecognition: unknown; webkitSpeechRecognition: unknown }
+  const originalSpeech = w.SpeechRecognition
+  const originalWebkit = w.webkitSpeechRecognition
+  const instances: any[] = []
+  class FakeRecognition {
+    lang = ''
+    continuous = false
+    interimResults = false
+    maxAlternatives = 0
+    onresult: ((event: any) => void) | null = null
+    onend: (() => void) | null = null
+    onerror: ((event: { error: string }) => void) | null = null
+    start() { instances.push(this) }
+    stop() {}
+  }
+  w.SpeechRecognition = FakeRecognition
+  w.webkitSpeechRecognition = FakeRecognition
+  try {
+    const root = mount(ListSearchBar, { listId: 'inbox' })
+    root.querySelector<HTMLButtonElement>('button[aria-label="Voice mode"]')!.click()
+    await nextTick()
+    const result = (transcript: string) => ({ resultIndex: 0, results: { length: 1, 0: { isFinal: true, length: 1, 0: { transcript } } } })
+    instances[0].onresult?.(result('bread'))
+    await until(() => root.querySelectorAll('.item-name').length === 2)
+    equal(lists.lists[0].items.length, 0)
+    assert(root.textContent!.includes('No exact match for “bread”'))
+    instances[0].onresult?.(result('Brennas be good bread'))
+    await until(() => lists.lists[0].items.length === 1)
+    equal(lists.lists[0].items[0].name, 'Brennas be good bread')
+  } finally {
+    w.SpeechRecognition = originalSpeech
+    w.webkitSpeechRecognition = originalWebkit
+  }
 })
 
 function key(input: HTMLInputElement, value: string): void {

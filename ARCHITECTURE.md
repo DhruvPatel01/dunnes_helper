@@ -33,6 +33,10 @@ Archiving writes history and removes the active list in one transaction. Restori
 
 MiniSearch provides offline product search for the shopping-list dropdown and catalog. The catalog store caches one in-memory index of product names and categories, rebuilding it when indexed catalog data changes. Queries support matching anywhere inside words (for example, `ken` finds Chicken), words in any order, case and accent normalization, and at most one typo per word of four or more characters. Lower-weight fields index word suffixes so prefix searches can also find internal fragments, including in queries mixing fragments and typos. Every query word must match. Names have more weight than categories; exact product names rank first, then search relevance, with existing recommendation or purchase ordering breaking ties. Empty queries retain the existing ordering. The index is rebuilt from products rather than persisted separately.
 
+## Voice input
+
+`ListSearchBar` offers a browser-native voice mode using the Web Speech API (`SpeechRecognition`/`webkitSpeechRecognition`). No backend, model, or third-party speech service is added; recognition is whatever the browser provides. Voice mode listens continuously and, on each final utterance, runs the normal offline catalog search. A match is added to the list at its default quantity, and an unmatched phrase shows the closest catalog names without adding them. `utils/productSuggest.ts` ranks those fallback suggestions with normalized Levenshtein distance and prefix/substring bonuses. `utils/speech.ts` is a minimal type-safe wrapper around the browser recognition constructor, including `en-IE` locale and auto-restart after the recognizer ends while voice mode is active.
+
 ## Imports and exports
 
 `utils/dataExport.ts` exports catalog, history, and lists from one read transaction. `utils/backup.ts` validates the complete v1 backup before any replacement writes, including record shapes, numeric values, and duplicate IDs. Legacy lists without `targetDate` remain supported. Restores replace the three stores atomically, then reload the stores and purchase statistics.
