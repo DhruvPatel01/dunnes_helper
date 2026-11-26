@@ -9,11 +9,23 @@ const normalize = (value: string) => value.normalize('NFD').replace(/\p{M}/gu, '
 // Build once per catalog change, then reuse for every query and search box.
 export function createProductSearch(products: readonly CatalogProduct[]) {
   const index = new MiniSearch<CatalogProduct>({
-    fields: ['name', 'category'],
-    processTerm: normalize,
+    fields: ['name', 'category', 'nameParts', 'categoryParts'],
+    extractField: (product, field) => {
+      if (field === 'nameParts') return product.name
+      if (field === 'categoryParts') return product.category
+      return product[field as keyof CatalogProduct]
+    },
+    processTerm: (term, field) => {
+      const word = normalize(term)
+      // Prefixes of these suffixes match anywhere inside a word: "ken" in "chicken".
+      if (field === 'nameParts' || field === 'categoryParts') {
+        return Array.from({ length: word.length - 1 }, (_, i) => word.slice(i + 1))
+      }
+      return word
+    },
     searchOptions: {
       combineWith: 'AND',
-      boost: { name: 3, category: 1 },
+      boost: { name: 3, category: 1, nameParts: 0.5, categoryParts: 0.15 },
       prefix: true,
       fuzzy: term => term.length >= 4 ? 0.2 : false,
       maxFuzzy: 1

@@ -667,18 +667,54 @@ test('both product search boxes show fuzzy matches and the list can add a match 
   equal(listInput.value, '')
 })
 
+test('both search boxes find words containing ken and the list can add Chicken using Enter', async () => {
+  const chicken = await product('Chicken Breast')
+  await product('Oat Milk')
+  await product('Bread')
+  const listRoot = mount(ListSearchBar, { listId: 'inbox' })
+  const catalogRoot = mount(CatalogList)
+  const listInput = listRoot.querySelector('input')!
+  const catalogInput = catalogRoot.querySelector('input')!
+  listInput.focus()
+  for (const [query, expected] of [
+    ['ken', ['Chicken Breast']],
+    ['icke', ['Chicken Breast']],
+    ['ken bre', ['Chicken Breast']],
+    ['ken brest', ['Chicken Breast']],
+    ['eas ken', ['Chicken Breast']],
+    ['cer ken', ['Chicken Breast']], // A category fragment can match another query word.
+    ['ilk oa', ['Oat Milk']],
+    ['ken milk', []]
+  ] as const) {
+    setInput(listInput, query)
+    setInput(catalogInput, query)
+    await nextTick()
+    equal([...listRoot.querySelectorAll('.item-name')].map(item => item.textContent), expected)
+    equal([...catalogRoot.querySelectorAll('.list-row')].map(row => row.querySelector('p')!.textContent), expected)
+  }
+  setInput(listInput, 'ken')
+  await nextTick()
+  key(listInput, 'Enter')
+  await until(() => lists.lists[0].items.length === 1)
+  equal(lists.lists[0].items[0].productId, chicken.id)
+  equal(listInput.value, '')
+})
+
 test('product search stays current after edits, additions, deletions, replacement, and reload', async () => {
   const names = (query: string) => catalog.searchProducts(query).map(item => item.name)
   equal(names('milk'), [])
   const milk = await product('Milk')
   equal(names('milk'), ['Milk'])
+  equal(names('ilk'), ['Milk'])
   await catalog.updateProduct(milk.id!, { name: 'Oat Drink', category: 'Plant based', price: 4 })
   equal(names('milk'), [])
+  equal(names('ilk'), [])
   equal(names('drink plant'), ['Oat Drink'])
   equal(catalog.searchProducts('oat')[0].price, 4)
   await catalog.updateProduct(milk.id!, { category: 'Beverages' })
   equal(names('plant'), [])
   equal(names('beverages'), ['Oat Drink'])
+  equal(names('ever'), ['Oat Drink'])
   const bread = await product('Bread')
   equal(names('bread'), ['Bread'])
   await catalog.deleteProduct(bread.id!)
@@ -687,10 +723,12 @@ test('product search stays current after edits, additions, deletions, replacemen
     lastUpdated: new Date().toISOString(), lastPurchasedAt: null }])
   equal(names('oat'), [])
   equal(names('cofee'), ['Coffee'])
+  equal(names('fee'), ['Coffee'])
   const saved = catalog.items[0]
   await db.put('catalog', { ...toRaw(saved), name: 'Tea' })
   await catalog.loadFromDb()
   equal(names('coffee'), [])
+  equal(names('fee'), [])
   equal(names('tea'), ['Tea'])
 })
 

@@ -31,7 +31,7 @@ Archiving writes history and removes the active list in one transaction. Restori
 
 ## Product search
 
-MiniSearch provides offline product search for the shopping-list dropdown and catalog. The catalog store caches one in-memory index of product names and categories, rebuilding it when indexed catalog data changes. Queries support word prefixes, words in any order, case and accent normalization, and at most one typo per word of four or more characters. Every query word must match. Names have more weight than categories; exact product names rank first, then search relevance, with existing recommendation or purchase ordering breaking ties. Empty queries retain the existing ordering. The index is rebuilt from products rather than persisted separately.
+MiniSearch provides offline product search for the shopping-list dropdown and catalog. The catalog store caches one in-memory index of product names and categories, rebuilding it when indexed catalog data changes. Queries support matching anywhere inside words (for example, `ken` finds Chicken), words in any order, case and accent normalization, and at most one typo per word of four or more characters. Lower-weight fields index word suffixes so prefix searches can also find internal fragments, including in queries mixing fragments and typos. Every query word must match. Names have more weight than categories; exact product names rank first, then search relevance, with existing recommendation or purchase ordering breaking ties. Empty queries retain the existing ordering. The index is rebuilt from products rather than persisted separately.
 
 ## Imports and exports
 
